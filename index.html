@@ -536,8 +536,8 @@
             manipVisible: true, dateSolveMode: 'calendar'
         };
 
-        function selectTopic(topicId) {
-            playSound('pop');
+        function selectTopic(topicId, playSelectionSound = true) {
+            if (playSelectionSound) playSound('pop');
             gameState.topic = topicId;
             ['time', 'length', 'mass', 'date'].forEach(t => {
                 const btn = document.getElementById(`topicBtn_${t}`);
@@ -564,15 +564,21 @@
             document.getElementById('homeBtn').classList.add('hidden');
         }
 
-        function startGame(level) {
-            playSound('pop');
-            gameState.level = level;
-            gameState.currentQIndex = 0;
-            gameState.score = 0;
-            gameState.correctCount = 0;
-            gameState.combo = 0;
-            gameState.maxCombo = 0;
-            gameState.dateSolveMode = 'calendar';
+        function startGame(level, restoredProgress = null) {
+            if (!restoredProgress) {
+                playSound('pop');
+                gameState.level = level;
+                gameState.currentQIndex = 0;
+                gameState.score = 0;
+                gameState.correctCount = 0;
+                gameState.combo = 0;
+                gameState.maxCombo = 0;
+                gameState.dateSolveMode = 'calendar';
+            } else {
+                gameState = { ...gameState, ...restoredProgress.gameState };
+                gameState.totalQuestions = 10;
+                selectTopic(gameState.topic, false);
+            }
 
             const cfg = TOPIC_CONFIG[gameState.topic];
             document.getElementById('menuScreen').classList.add('hidden');
@@ -597,7 +603,12 @@
             document.getElementById('calcColumnWrapper').className = 'bg-slate-50/70 rounded-2xl p-3 sm:p-4 border-2 border-sky-200' + (gameState.topic === 'date' ? ' lg:col-span-12' : ' lg:col-span-6');
             applyColumnLayout(!!cfg.twoCols);
             updateStatsUI();
-            loadNewQuestion();
+            if (restoredProgress) {
+                loadNewQuestion(gameState.question);
+                restoreCurrentQuestion(restoredProgress);
+            } else {
+                loadNewQuestion();
+            }
         }
 
         function applyColumnLayout(isTwoCols) {
@@ -756,14 +767,14 @@
             return { op, startDate, duration, answerDate };
         }
 
-        function loadNewQuestion() {
-            gameState.currentQIndex++;
+        function loadNewQuestion(questionData = null) {
+            if (!questionData) gameState.currentQIndex++;
             gameState.answeredCurrent = false;
             gameState.usedHintCurrent = false;
             gameState.borrowCount0 = 0;
             gameState.borrowCount1 = 0;
 
-            const q = generateQuestionData(gameState.topic, gameState.level);
+            const q = questionData || generateQuestionData(gameState.topic, gameState.level);
             gameState.question = q;
             document.getElementById('questionCounter').textContent = toPersianNum(gameState.currentQIndex);
             document.getElementById('progressBar').style.width = `${(gameState.currentQIndex / 10) * 100}%`;
@@ -1013,13 +1024,17 @@
 
         function toggleManipulativeLab() {
             playSound('pop');
-            gameState.manipVisible = !gameState.manipVisible;
-            document.getElementById('manipulativeLab').classList.toggle('hidden', !gameState.manipVisible);
+            setManipulativeVisibility(!gameState.manipVisible);
+        }
+
+        function setManipulativeVisibility(visible) {
+            gameState.manipVisible = visible;
+            document.getElementById('manipulativeLab').classList.toggle('hidden', !visible);
             const isDateTopic = gameState.topic === 'date';
-            const spanClass = gameState.manipVisible && !isDateTopic ? 'lg:col-span-6' : 'lg:col-span-12';
+            const spanClass = visible && !isDateTopic ? 'lg:col-span-6' : 'lg:col-span-12';
             document.getElementById('calcColumnWrapper').className = `${spanClass} bg-slate-50/70 rounded-2xl p-3 sm:p-4 border-2 border-sky-200`;
             document.getElementById('toggleManipIcon').textContent = isDateTopic ? '📅' : '🧰';
-            document.getElementById('toggleManipText').textContent = gameState.manipVisible
+            document.getElementById('toggleManipText').textContent = visible
                 ? (isDateTopic ? 'مخفی کردن تقویم' : 'مخفی کردن میز دست‌ورزی')
                 : (isDateTopic ? 'نمایش تقویم 📅' : 'نمایش میز دست‌ورزی 🧰');
         }
@@ -1957,7 +1972,7 @@
             else loadNewQuestion();
         }
 
-        function showFinalResults() {
+        function showFinalResults(celebrate = true) {
             document.getElementById('gameScreen').classList.add('hidden');
             document.getElementById('resultScreen').classList.remove('hidden');
             document.getElementById('finalScore').textContent = toPersianNum(gameState.score);
@@ -1969,7 +1984,7 @@
             else if (gameState.correctCount >= 5) starsEl.textContent = '⭐⭐';
             else starsEl.textContent = '⭐';
 
-            if (typeof confetti === 'function') confetti({ particleCount: 110, spread: 85, origin: { y: 0.5 } });
+            if (celebrate && typeof confetti === 'function') confetti({ particleCount: 110, spread: 85, origin: { y: 0.5 } });
         }
 
         function updateStatsUI() {
@@ -2006,10 +2021,169 @@
             box.classList.remove('hidden');
         }
 
+        function parseSavedDate(value) {
+            if (typeof value !== 'string') return null;
+            const date = new Date(value);
+            return Number.isNaN(date.getTime()) ? null : date;
+        }
+
+        function normalizeSavedProgress(progress) {
+            if (!progress || typeof progress !== 'object') return null;
+            const state = progress.gameState;
+            if (!state || typeof state !== 'object' ||
+                !TOPIC_CONFIG[state.topic] ||
+                !Number.isInteger(state.level) || state.level < 1 || state.level > 3 ||
+                !Number.isInteger(state.currentQIndex) || state.currentQIndex < 1 || state.currentQIndex > 10 ||
+                !state.question || typeof state.question !== 'object') {
+                return null;
+            }
+
+            const question = { ...state.question };
+            if (!['+', '-'].includes(question.op)) return null;
+            if (state.topic === 'date') {
+                question.startDate = parseSavedDate(question.startDate);
+                question.answerDate = parseSavedDate(question.answerDate);
+                if (!question.startDate || !question.answerDate ||
+                    !question.duration || typeof question.duration !== 'object') {
+                    return null;
+                }
+            } else {
+                const questionValues = state.topic === 'mass'
+                    ? ['u1a', 'u2a', 'u1b', 'u2b', 'ans1', 'ans2']
+                    : ['u0a', 'u1a', 'u2a', 'u0b', 'u1b', 'u2b', 'ans0', 'ans1', 'ans2'];
+                if (!questionValues.every(key => Number.isFinite(question[key]))) return null;
+            }
+
+            const savedManipState = progress.manipState && typeof progress.manipState === 'object'
+                ? progress.manipState
+                : {};
+            const selectedDate = parseSavedDate(savedManipState.selectedDate);
+            const calendarViewDate = parseSavedDate(savedManipState.calendarViewDate);
+            const savedAnswers = progress.answers && typeof progress.answers === 'object'
+                ? progress.answers
+                : {};
+
+            return {
+                screen: progress.screen === 'result' ? 'result' : 'game',
+                gameState: {
+                    ...state,
+                    question,
+                    totalQuestions: 10,
+                    score: Number.isFinite(state.score) ? Math.max(0, state.score) : 0,
+                    correctCount: Number.isInteger(state.correctCount) ? Math.max(0, state.correctCount) : 0,
+                    combo: Number.isInteger(state.combo) ? Math.max(0, state.combo) : 0,
+                    maxCombo: Number.isInteger(state.maxCombo) ? Math.max(0, state.maxCombo) : 0,
+                    answeredCurrent: state.answeredCurrent === true,
+                    usedHintCurrent: state.usedHintCurrent === true,
+                    workTop0: Number.isFinite(state.workTop0) ? state.workTop0 : 0,
+                    workTop1: Number.isFinite(state.workTop1) ? state.workTop1 : 0,
+                    workTop2: Number.isFinite(state.workTop2) ? state.workTop2 : 0,
+                    borrowCount0: Number.isInteger(state.borrowCount0) ? Math.max(0, state.borrowCount0) : 0,
+                    borrowCount1: Number.isInteger(state.borrowCount1) ? Math.max(0, state.borrowCount1) : 0,
+                    manipVisible: state.manipVisible !== false,
+                    dateSolveMode: state.dateSolveMode === 'column' ? 'column' : 'calendar'
+                },
+                manipState: {
+                    clockSec: Number.isFinite(savedManipState.clockSec) ? savedManipState.clockSec : 0,
+                    rulerCm: Number.isFinite(savedManipState.rulerCm) ? savedManipState.rulerCm : 0,
+                    scaleWeights: Array.isArray(savedManipState.scaleWeights)
+                        ? savedManipState.scaleWeights.filter(Number.isFinite)
+                        : [],
+                    calendarViewDate: calendarViewDate || question.startDate || null,
+                    selectedDate
+                },
+                answers: {
+                    ansHour: typeof savedAnswers.ansHour === 'string' ? savedAnswers.ansHour : '',
+                    ansMin: typeof savedAnswers.ansMin === 'string' ? savedAnswers.ansMin : '',
+                    ansSec: typeof savedAnswers.ansSec === 'string' ? savedAnswers.ansSec : ''
+                }
+            };
+        }
+
+        function restoreCurrentQuestion(progress) {
+            gameState = { ...gameState, ...progress.gameState };
+            manipState = { ...manipState, ...progress.manipState };
+
+            document.getElementById('questionCounter').textContent = toPersianNum(gameState.currentQIndex);
+            document.getElementById('progressBar').style.width = `${(gameState.currentQIndex / gameState.totalQuestions) * 100}%`;
+            updateStatsUI();
+
+            if (gameState.topic === 'date') {
+                renderDateQuestion(gameState.question);
+                if (manipState.selectedDate) {
+                    document.getElementById('dateAnswerDisplay').textContent = formatJalaliDate(manipState.selectedDate);
+                }
+            } else {
+                const shouldShowManipulative = gameState.manipVisible;
+                gameState.manipVisible = true;
+                renderManipulativeLab();
+                setManipulativeVisibility(shouldShowManipulative);
+                renderTopRow();
+                setupHelperButtons();
+            }
+
+            ['ansHour', 'ansMin', 'ansSec'].forEach(id => {
+                const input = document.getElementById(id);
+                input.value = progress.answers[id];
+                input.disabled = gameState.answeredCurrent;
+                input.classList.remove('border-emerald-500', 'bg-emerald-50', 'border-rose-500', 'bg-rose-50');
+                if (gameState.answeredCurrent) {
+                    input.classList.add('border-emerald-500', 'bg-emerald-50');
+                }
+            });
+
+            document.getElementById('checkBtn').classList.toggle('hidden', gameState.answeredCurrent);
+            document.getElementById('hintBtn').classList.toggle('hidden', gameState.answeredCurrent);
+            document.getElementById('nextBtn').classList.toggle('hidden', !gameState.answeredCurrent);
+            document.getElementById('dateModeBtn').disabled = gameState.answeredCurrent;
+        }
+
+        function saveGameData() {
+            const screen = !document.getElementById('resultScreen').classList.contains('hidden')
+                ? 'result'
+                : !document.getElementById('gameScreen').classList.contains('hidden')
+                    ? 'game'
+                    : 'menu';
+            return {
+                schemaVersion: 1,
+                settings: { soundEnabled },
+                progress: {
+                    screen,
+                    gameState: { ...gameState },
+                    manipState: { ...manipState },
+                    answers: {
+                        ansHour: document.getElementById('ansHour').value,
+                        ansMin: document.getElementById('ansMin').value,
+                        ansSec: document.getElementById('ansSec').value
+                    }
+                }
+            };
+        }
+
+        function loadGameData(data) {
+            if (!data || typeof data !== 'object' || data.schemaVersion !== 1) return;
+
+            if (data.settings && typeof data.settings.soundEnabled === 'boolean') {
+                soundEnabled = data.settings.soundEnabled;
+                document.getElementById('soundBtn').textContent = soundEnabled ? '🔊' : '🔇';
+            }
+
+            const progress = normalizeSavedProgress(data.progress);
+            if (!progress) return;
+
+            const question = progress.gameState.question;
+            gameState = { ...gameState, ...progress.gameState, question };
+            startGame(progress.gameState.level, progress);
+            if (progress.screen === 'result') showFinalResults(false);
+        }
+
         function toggleTutorial(show) {
             playSound('pop');
             document.getElementById('tutorialModal').classList.toggle('hidden', !show);
         }
+
+        window.loadGameData = loadGameData;
+        window.saveGameData = saveGameData;
     </script>
 </body>
 </html>
